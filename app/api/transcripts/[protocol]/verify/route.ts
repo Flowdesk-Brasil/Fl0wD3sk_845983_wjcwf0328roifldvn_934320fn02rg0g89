@@ -2,9 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import {
   clearTranscriptSessionCookie,
   getTranscriptSessionTtlSeconds,
-  hashTranscriptAccessCode,
   normalizeTranscriptAccessCode,
   setTranscriptSessionCookie,
+  verifyTranscriptAccessCode,
 } from "@/lib/transcripts/access";
 import {
   getTicketTranscriptByProtocol,
@@ -65,8 +65,12 @@ export async function POST(request: NextRequest, { params }: TranscriptRoutePara
       );
     }
 
-    const submittedHash = hashTranscriptAccessCode(protocol, code);
-    if (submittedHash !== transcript.access_code_hash) {
+    const isValid = await verifyTranscriptAccessCode(
+      transcript.protocol || protocol,
+      code,
+      transcript.access_code_hash,
+    );
+    if (!isValid) {
       const response = applyNoStoreHeaders(
         NextResponse.json(
           { ok: false, message: "Codigo invalido." },

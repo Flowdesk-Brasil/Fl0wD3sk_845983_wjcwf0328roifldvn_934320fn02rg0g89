@@ -6,14 +6,51 @@ import { useSearchParams } from "next/navigation";
 import { LandingGlowTag } from "@/components/landing/LandingGlowTag";
 import { LandingReveal } from "@/components/landing/LandingReveal";
 
+type TranscriptUnavailableReason =
+  | "available"
+  | "invalid_protocol"
+  | "ticket_not_found"
+  | "ticket_still_open"
+  | "transcript_missing"
+  | "lookup_failed";
+
 type TranscriptAccessPageClientProps = {
   protocol: string;
   initialSessionExpiresAt: string | null;
   initialAccessCode?: string | null;
   isUnavailable?: boolean;
+  unavailableReason?: TranscriptUnavailableReason;
 };
 
+function getUnavailableCopy(reason: TranscriptUnavailableReason | undefined) {
+  switch (reason) {
+    case "ticket_still_open":
+      return {
+        title: "Ticket ainda aberto",
+        body: "Este atendimento ainda nao foi encerrado. O transcript fica disponivel depois do fechamento.",
+      };
+    case "lookup_failed":
+      return {
+        title: "Consulta indisponivel",
+        body: "Nao foi possivel carregar o transcript agora. Atualize a pagina em alguns segundos.",
+      };
+    case "transcript_missing":
+      return {
+        title: "Transcript nao salvo",
+        body: "O ticket foi encontrado, mas o historico nao chegou a ser gravado. Isso costuma acontecer quando o canal e apagado antes do fechamento.",
+      };
+    case "invalid_protocol":
+    case "ticket_not_found":
+    default:
+      return {
+        title: "Transcript indisponivel",
+        body: "Nao encontramos um transcript para este protocolo. Confira o link enviado no privado e tente novamente.",
+      };
+  }
+}
+
 const TRANSCRIPT_SKELETON_ROWS = [0, 1, 2, 3, 4] as const;
+const TRANSCRIPT_CODE_LENGTH = 8;
 
 function normalizeAccessCode(value: string | null | undefined) {
   return String(value || "")
@@ -41,7 +78,9 @@ export function TranscriptAccessPageClient({
   initialSessionExpiresAt,
   initialAccessCode = null,
   isUnavailable = false,
+  unavailableReason = "ticket_not_found",
 }: TranscriptAccessPageClientProps) {
+  const unavailableCopy = getUnavailableCopy(unavailableReason);
   const [accessCode, setAccessCode] = useState(formatAccessCode(initialAccessCode));
   const [message, setMessage] = useState<string | null>(null);
   const [isError, setIsError] = useState(false);
@@ -54,6 +93,7 @@ export function TranscriptAccessPageClient({
   const [remainingLabel, setRemainingLabel] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const lastSubmittedCodeRef = useRef<string | null>(null);
+  const autoCodeHandledRef = useRef(false);
   const searchParams = useSearchParams();
   const autoCode = searchParams.get("code");
 
@@ -159,10 +199,20 @@ export function TranscriptAccessPageClient({
   }, [hasActiveSession, isSubmitting, isUnavailable, protocol]);
 
   useEffect(() => {
-    if (isUnavailable || hasActiveSession || code.length < 4 || isSubmitting) {
-      if (code.length < 4) {
-        lastSubmittedCodeRef.current = null;
-      }
+    if (autoCodeHandledRef.current || isUnavailable) return;
+    const normalizedAutoCode = normalizeAccessCode(autoCode || initialAccessCode);
+    if (normalizedAutoCode.length < 4) return;
+
+    autoCodeHandledRef.current = true;
+    if (hasActiveSession) return;
+    setAccessCode(formatAccessCode(normalizedAutoCode));
+    void validateCode(normalizedAutoCode);
+  }, [autoCode, hasActiveSession, initialAccessCode, isUnavailable, validateCode]);
+
+  useEffect(() => {
+    if (isUnavailable || hasActiveSession || isSubmitting) return;
+    if (code.length < TRANSCRIPT_CODE_LENGTH) {
+      if (!code) lastSubmittedCodeRef.current = null;
       return;
     }
 
@@ -172,13 +222,6 @@ export function TranscriptAccessPageClient({
 
     void validateCode(code);
   }, [code, hasActiveSession, isSubmitting, isUnavailable, validateCode]);
-
-  useEffect(() => {
-    const normalizedAutoCode = normalizeAccessCode(autoCode || initialAccessCode);
-    if (normalizedAutoCode && !hasActiveSession && !isSubmitting && !code) {
-      setAccessCode(formatAccessCode(normalizedAutoCode));
-    }
-  }, [autoCode, code, hasActiveSession, initialAccessCode, isSubmitting]);
 
   async function handleLockNow() {
     setSessionExpiresAt(null);
@@ -236,20 +279,28 @@ export function TranscriptAccessPageClient({
               {isUnavailable ? (
                 <>
                   <h1 className="mt-[28px] bg-[linear-gradient(90deg,#DADADA_0%,#C1C1C1_100%)] bg-clip-text text-center text-[32px] leading-[0.98] font-normal tracking-[-0.05em] text-transparent sm:text-[40px]">
-                    Transcript
-                    <br />
-                    indisponivel
+                    {unavailableCopy.title}
                   </h1>
 
                   <p className="mx-auto mt-[18px] max-w-[410px] text-center text-[14px] leading-[1.6] text-[#7D7D7D] sm:text-[15px]">
-                    Este ticket nao possui transcript disponivel para consulta.
-                    <br />
-                    Normalmente isso acontece quando o atendimento teve poucas mensagens.
+                    {unavailableCopy.body}
                   </p>
 
                   <div className="mx-auto mt-[24px] max-w-[390px] rounded-[20px] border border-[#141414] bg-[#090909] px-5 py-4 text-center text-[13px] leading-[1.7] text-[#8A8A8A]">
                     Protocolo <span className="text-[#CFCFCF]">{protocol}</span>
                   </div>
+
+                  {unavailableReason === "lookup_failed" || unavailableReason === "ticket_still_open" ? (
+                    <div className="mt-[18px] flex justify-center">
+                      <button
+                        type="button"
+                        onClick={() => window.location.reload()}
+                        className="h-[42px] rounded-[12px] bg-[#111111] px-6 text-[14px] font-semibold text-[#B7B7B7] transition hover:bg-[#181818]"
+                      >
+                        Tentar novamente
+                      </button>
+                    </div>
+                  ) : null}
                 </>
               ) : !hasActiveSession ? (
                 <>
@@ -266,7 +317,10 @@ export function TranscriptAccessPageClient({
                   </p>
 
                   <form
-                    onSubmit={(event: FormEvent<HTMLFormElement>) => event.preventDefault()}
+                    onSubmit={(event: FormEvent<HTMLFormElement>) => {
+                      event.preventDefault();
+                      void validateCode(code);
+                    }}
                     className="mt-[26px]"
                   >
                     <div className="mx-auto max-w-[390px]">
@@ -286,6 +340,13 @@ export function TranscriptAccessPageClient({
                         aria-label="Codigo de acesso do transcript"
                         placeholder="XXXX-XXXX"
                       />
+                      <button
+                        type="submit"
+                        disabled={code.length < 4 || isSubmitting}
+                        className="mt-[12px] h-[44px] w-full rounded-[14px] bg-[#111111] text-[14px] font-semibold text-[#CFCFCF] transition hover:bg-[#181818] disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        Abrir transcript
+                      </button>
                     </div>
 
                     {message ? (
@@ -324,6 +385,13 @@ export function TranscriptAccessPageClient({
                           {remainingLabel || "00:00"}
                         </span>
                       </div>
+
+                      <a
+                        href={`/api/transcripts/${encodeURIComponent(protocol)}/content?download=1`}
+                        className="inline-flex h-[46px] items-center justify-center rounded-[12px] bg-[#111111] px-6 text-[16px] leading-none font-semibold text-[#B7B7B7] transition hover:bg-[#181818]"
+                      >
+                        Baixar
+                      </a>
 
                       <button
                         type="button"
