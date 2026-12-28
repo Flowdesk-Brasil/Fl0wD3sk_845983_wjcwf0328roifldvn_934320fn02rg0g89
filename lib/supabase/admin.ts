@@ -520,3 +520,21 @@ export function createSupabaseAdminClient() {
 
   return buildClient(supabaseUrl, serviceRoleKey);
 }
+
+let transcriptClient: SupabaseClient | null = null;
+
+/** Client for the database the Discord bot stores transcripts in, when it differs from the site's. */
+export function getTranscriptSupabaseClient() {
+  const url = process.env.TRANSCRIPT_SUPABASE_URL?.trim();
+  const key = process.env.TRANSCRIPT_SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!url || !key) return null;
+
+  const { supabaseUrl, serviceRoleKey } = resolveSupabaseEnv();
+  const normalize = (value?: string) => String(value || "").trim().replace(/\/+$/, "");
+  if (normalize(url) === normalize(supabaseUrl) && key === serviceRoleKey?.trim()) {
+    return null;
+  }
+
+  transcriptClient ||= buildClient(url, key);
+  return transcriptClient;
+}

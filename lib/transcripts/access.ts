@@ -10,27 +10,33 @@ type TranscriptSessionPayload = {
   exp: number;
 };
 
+function getLegacyTranscriptSecrets() {
+  const secrets = [
+    process.env.TRANSCRIPT_ACCESS_SECRET?.trim() || "",
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || "",
+    process.env.TRANSCRIPT_SUPABASE_SERVICE_ROLE_KEY?.trim() || "",
+  ].filter(Boolean);
+  return [...new Set(secrets)];
+}
+
 function getTranscriptAccessSecret() {
-  const transcriptSecret = process.env.TRANSCRIPT_ACCESS_SECRET?.trim() || "";
-  if (transcriptSecret) return transcriptSecret;
-
-  if (process.env.NODE_ENV === "production") {
-    throw new Error("TRANSCRIPT_ACCESS_SECRET nao configurado no ambiente.");
-  }
-
-  const secret = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || "";
-
+  const [secret] = getLegacyTranscriptSecrets();
   if (!secret) {
     throw new Error("Segredo de transcript indisponivel.");
   }
-
   return secret;
+}
+
+function safeEqual(left: string, right: string) {
+  const a = Buffer.from(left);
+  const b = Buffer.from(right);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 function signTranscriptValue(value: string) {
   return crypto
     .createHmac("sha256", getTranscriptAccessSecret())
-    .update(value)
+    .update(`transcript-session:${value}`)
     .digest("base64url");
 }
 
@@ -44,11 +50,47 @@ export function buildTranscriptCookieName(protocol: string) {
   return `flowdesk_transcript_${suffix}`;
 }
 
+function buildAccessCodeInput(protocol: string, code: string) {
+  return `${String(protocol || "").trim().toUpperCase()}:${normalizeTranscriptAccessCode(code)}`;
+}
+
 export function hashTranscriptAccessCode(protocol: string, code: string) {
   return crypto
     .createHmac("sha256", getTranscriptAccessSecret())
-    .update(`${protocol}:${normalizeTranscriptAccessCode(code)}`)
+    .update(buildAccessCodeInput(protocol, code))
     .digest("hex");
+}
+
+function deriveScrypt(input: string, salt: Buffer) {
+  return new Promise<Buffer>((resolve, reject) => {
+    crypto.scrypt(input, salt, 32, { N: 16384, r: 8, p: 1 }, (error, key) => {
+      if (error) reject(error);
+      else resolve(key);
+    });
+  });
+}
+
+export async function verifyTranscriptAccessCode(
+  protocol: string,
+  code: string,
+  storedHash: string | null | undefined,
+) {
+  const stored = String(storedHash || "").trim();
+  if (!stored) return false;
+  const input = buildAccessCodeInput(protocol, code);
+
+  if (stored.startsWith("scrypt$")) {
+    const [, saltHex, keyHex] = stored.split("$");
+    if (!/^[0-9a-f]{32}$/.test(saltHex || "") || !/^[0-9a-f]{64}$/.test(keyHex || "")) {
+      return false;
+    }
+    const derived = await deriveScrypt(input, Buffer.from(saltHex, "hex"));
+    return crypto.timingSafeEqual(derived, Buffer.from(keyHex, "hex"));
+  }
+
+  return getLegacyTranscriptSecrets().some((secret) =>
+    safeEqual(crypto.createHmac("sha256", secret).update(input).digest("hex"), stored),
+  );
 }
 
 export function normalizeTranscriptAccessCode(code: string | null | undefined) {
@@ -86,7 +128,7 @@ export function parseTranscriptSessionToken(
   const [payloadSegment, signature] = token.split(".", 2);
   const expectedSignature = signTranscriptValue(payloadSegment);
 
-  if (!signature || signature !== expectedSignature) {
+  if (!signature || !safeEqual(signature, expectedSignature)) {
     return null;
   }
 
