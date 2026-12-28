@@ -106,6 +106,47 @@ const TRANSCRIPT_VIEWER_THEME_OVERRIDE = `
     border-color: #252525 !important;
     background: #101010 !important;
   }
+  main {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 14px 18px 44px !important;
+  }
+  .fd-header {
+    margin: 0 0 8px !important;
+    padding: 10px 0 12px !important;
+    border: 0 !important;
+    border-bottom: 1px solid #1a1a1a !important;
+    background: transparent !important;
+  }
+  .fd-header h1 {
+    margin: 0 !important;
+    font-size: 13px !important;
+    font-weight: 600 !important;
+    color: #f2f3f5 !important;
+  }
+  .fd-header p,
+  .fd-warning {
+    margin: 4px 0 0 !important;
+    color: #9fa1a6 !important;
+  }
+  .fd-message-body,
+  .fd-content,
+  .fd-bubble {
+    color: #dcddde !important;
+  }
+  .fd-avatar {
+    width: 40px !important;
+    height: 40px !important;
+  }
+  .fd-message header,
+  .fd-meta {
+    color: #9fa1a6 !important;
+  }
+  .fd-message header strong,
+  .fd-author {
+    color: #f2f3f5 !important;
+  }
   @media (max-width: 640px) {
     .fd-avatar-spacer {
       width: 36px !important;
@@ -118,7 +159,7 @@ function buildTranscriptViewerGroupingScript(nonce: string) {
   return `
 <script id="flowdesk-transcript-grouping" nonce="${nonce}">
   (function () {
-    var stream = document.querySelector(".fd-stream");
+    var stream = document.querySelector(".fd-stream") || document.querySelector("main");
     if (!stream) return;
 
     var messages = stream.querySelectorAll(".fd-message");
@@ -126,15 +167,16 @@ function buildTranscriptViewerGroupingScript(nonce: string) {
 
     for (var index = 0; index < messages.length; index += 1) {
       var message = messages[index];
-      var authorElement = message.querySelector(".fd-author");
-      var currentSender = "";
-      if (authorElement && authorElement.textContent) {
+      var authorElement = message.querySelector(".fd-author") || message.querySelector("header strong");
+      var currentSender = message.getAttribute("data-author") || "";
+      if (!currentSender && authorElement && authorElement.textContent) {
         currentSender = authorElement.textContent.trim().toLowerCase();
       }
+      var isReply = Boolean(message.querySelector(".fd-reference"));
 
-      if (currentSender && currentSender === previousSender) {
+      if (currentSender && currentSender === previousSender && !isReply) {
         message.classList.add("fd-message-continuation");
-        var meta = message.querySelector(".fd-meta");
+        var meta = message.querySelector(".fd-meta") || message.querySelector("header");
         if (meta) meta.remove();
 
         var avatar = message.querySelector(".fd-avatar");
@@ -266,7 +308,7 @@ function applyTranscriptViewerTheme(html: string, scriptNonce: string) {
   return `${themedHtml}${buildTranscriptViewerGroupingScript(scriptNonce)}`;
 }
 
-export async function GET(_: Request, { params }: TranscriptRouteParams) {
+export async function GET(request: Request, { params }: TranscriptRouteParams) {
   try {
     const routeParams = await params;
     const protocol = normalizeTranscriptProtocol(routeParams.protocol);
@@ -283,6 +325,12 @@ export async function GET(_: Request, { params }: TranscriptRouteParams) {
     const transcript = await getTicketTranscriptByProtocol(protocol);
     if (!transcript) {
       return buildTranscriptHtmlResponse(buildUnauthorizedHtml(), 404);
+    }
+
+    if (new URL(request.url).searchParams.get("download") === "1") {
+      const download = buildTranscriptHtmlResponse(transcript.transcript_html, 200);
+      download.headers.set("Content-Disposition", `attachment; filename="${protocol}.html"`);
+      return download;
     }
 
     const scriptNonce = createTranscriptScriptNonce();
