@@ -9,17 +9,38 @@ function isLegacySupabaseHost(url?: string) {
   return url.includes("supabase.co") || url.includes("2.25.237.179");
 }
 
-function resolveSupabaseEnv() {
+function readJwtRole(key: string) {
+  const payload = key.split(".")[1];
+  if (!payload) return "";
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as {
+      role?: unknown;
+    };
+    return typeof decoded.role === "string" ? decoded.role : "";
+  } catch {
+    return "";
+  }
+}
+
+export function resolveSupabaseAdminEnv() {
   const rawUrl = process.env.SUPABASE_URL?.trim() || process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   const rawKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   const supabaseUrl = isLegacySupabaseHost(rawUrl) ? VPS_URL : rawUrl;
-  const serviceRoleKey = !rawKey || isLegacySupabaseHost(rawUrl) ? VPS_SERVICE_ROLE_KEY : rawKey;
+  const isVpsHost = String(supabaseUrl || "").replace(/\/+$/, "") === VPS_URL;
+  const role = rawKey ? readJwtRole(rawKey) : "";
+  const hasUnusableVpsKey = isVpsHost && role !== "" && role !== "service_role";
+  const serviceRoleKey =
+    !rawKey || isLegacySupabaseHost(rawUrl) || hasUnusableVpsKey
+      ? VPS_SERVICE_ROLE_KEY
+      : rawKey;
 
   return {
     supabaseUrl,
     serviceRoleKey,
   };
 }
+
+const resolveSupabaseEnv = resolveSupabaseAdminEnv;
 
 const DEFAULT_TIMEOUT_MS = 8_000;
 const READ_ONLY_MAX_RETRIES = 3;
@@ -530,4 +551,19 @@ export function createSupabaseAdminClient() {
   }
 
   return buildClient(supabaseUrl, serviceRoleKey);
+}
+
+let vpsFallbackClient: SupabaseClient | null = null;
+
+/** Client for the database the Discord bot writes to, when the site points elsewhere. */
+export function getVpsFallbackAdminClient() {
+  const { supabaseUrl, serviceRoleKey } = resolveSupabaseEnv();
+  if (
+    String(supabaseUrl || "").replace(/\/+$/, "") === VPS_URL &&
+    serviceRoleKey === VPS_SERVICE_ROLE_KEY
+  ) {
+    return null;
+  }
+  vpsFallbackClient ||= buildClient(VPS_URL, VPS_SERVICE_ROLE_KEY);
+  return vpsFallbackClient;
 }

@@ -2,9 +2,12 @@ import { LandingFrameLines } from "@/components/landing/LandingFrameLines";
 import { TranscriptAccessPageClient } from "@/components/transcripts/TranscriptAccessPageClient";
 import { getTranscriptSessionFromCookie } from "@/lib/transcripts/access";
 import {
-  getTicketTranscriptPreviewByProtocol,
   normalizeTranscriptProtocol,
+  resolveTranscriptAvailability,
 } from "@/lib/transcripts/data";
+
+export const dynamic = "force-dynamic";
+export const revalidate = 0;
 
 type TranscriptPageProps = {
   params: Promise<{
@@ -19,13 +22,10 @@ export default async function TranscriptPageWithCode({ params }: TranscriptPageP
   const displayProtocol =
     normalizedProtocol || String(routeParams.protocol || "").trim().toUpperCase() || "TRANSCRIPT";
 
-  const transcript = normalizedProtocol
-    ? await getTicketTranscriptPreviewByProtocol(normalizedProtocol)
+  const availability = await resolveTranscriptAvailability(normalizedProtocol);
+  const session = normalizedProtocol
+    ? await getTranscriptSessionFromCookie(normalizedProtocol)
     : null;
-  const session =
-    normalizedProtocol && transcript
-      ? await getTranscriptSessionFromCookie(normalizedProtocol)
-      : null;
 
   return (
     <main className="relative min-h-screen overflow-x-clip bg-[#040404] text-white">
@@ -40,10 +40,15 @@ export default async function TranscriptPageWithCode({ params }: TranscriptPageP
         <TranscriptAccessPageClient
           protocol={displayProtocol}
           initialSessionExpiresAt={
-            session ? new Date(session.exp).toISOString() : null
+            session && availability.transcript?.id
+              ? new Date(session.exp).toISOString()
+              : null
           }
           initialAccessCode={routeParams.accessCode}
-          isUnavailable={!normalizedProtocol || !transcript}
+          isUnavailable={!availability.transcript?.id}
+          unavailableReason={
+            availability.transcript?.id ? "available" : availability.reason
+          }
         />
       </div>
     </main>
